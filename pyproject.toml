@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pygpib82357"
+version = "0.1.0"
+description = "Userspace (pyusb) driver for Agilent/Keysight 82357A/B USB-GPIB adapters; works on macOS without VISA"
+readme = "README.md"
+license = "GPL-2.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "davidg5678" }]
+requires-python = ">=3.9"
+dependencies = ["pyusb>=1.2"]
+keywords = ["gpib", "ieee-488", "82357a", "82357b", "agilent", "keysight", "usb", "macos", "scpi"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Interface Engine/Protocol Translator",
+    "Topic :: System :: Hardware :: Hardware Drivers",
+]
+
+[project.optional-dependencies]
+examples = ["matplotlib"]
+
+[project.urls]
+Homepage = "https://github.com/davidg5678/pygpib82357"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pygpib82357"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "examples", "README.md", "LICENSE", "pyproject.toml"]
