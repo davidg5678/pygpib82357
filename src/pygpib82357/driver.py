@@ -143,12 +143,16 @@ class Agilent82357A:
         try:
             self._open()
         except (usb.core.USBError, GPIBError) as e:
+            self._release()
+            if isinstance(e, usb.core.USBError) and e.errno == 13:
+                # macOS gives one handle exclusive access; resetting would yank it from its owner
+                raise GPIBError("Adapter is in use by another program or another "
+                                "Agilent82357A() that was not closed") from e
             # Firmware hung, typically because a previous process was killed mid-transfer.
             # Endpoint 0 may not answer either, so abort can't reach it; a USB port reset can.
             if verbose:
                 print(f"82357: adapter not responding ({e}); resetting its USB port")
             try:
-                usb.util.release_interface(self.dev, 0)
                 self.dev.reset()
             except usb.core.USBError:
                 pass
@@ -158,7 +162,15 @@ class Agilent82357A:
             try:
                 self._open()
             except (usb.core.USBError, GPIBError) as e2:
+                self._release()
                 raise GPIBError("Adapter not responding even after a USB reset; unplug and replug it") from e2
+
+    def _release(self):
+        try:
+            usb.util.release_interface(self.dev, 0)
+        except usb.core.USBError:
+            pass
+        usb.util.dispose_resources(self.dev)
 
     def _attach(self):
         """Find the adapter, uploading firmware first if it is in its pre-init state."""
@@ -389,8 +401,7 @@ class Agilent82357A:
                              (PROTOCOL_CONTROL, 0), (IMR0, 0), (IMR1, 0), (LED_CONTROL, 0)])
         except Exception:
             pass
-        usb.util.release_interface(self.dev, 0)
-        usb.util.dispose_resources(self.dev)
+        self._release()
 
     def __enter__(self):
         return self

@@ -9,6 +9,10 @@ Default transport is the 82357A Python driver (pygpib82357, no VISA needed);
   python dmm_log.py --backend @py --list         # PyVISA resources
   python dmm_log.py --sim                        # no hardware, fake data
 
+The plot shows |I| by default (a reversed connection only flips the sign);
+untick "Magnitude |I|" or start with --signed for signed current. The CSV
+always records the signed reading.
+
 Wiring: DC current uses the I (3 A) and LO/COM terminals; check the
 front/rear terminal switch. CSV is flushed every sample; Ctrl+C or closing
 the plot window stops cleanly. If the adapter or meter drops out, it keeps
@@ -18,6 +22,7 @@ import argparse, csv, datetime as dt, math, queue, random, threading, time
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
+from matplotlib.widgets import CheckButtons
 
 
 def open_dmm(args):
@@ -33,28 +38,39 @@ def open_dmm(args):
         inst = rm.open_resource(args.resource)
         inst.read_termination = "\n"
         inst.write_termination = "\n"
-    inst.timeout = 10_000                       # ms; a 100 NPLC reading takes ~2 s
-    inst.clear()
-    print("IDN:", inst.query("*IDN?").strip())
-    inst.write("*RST; *CLS")
-    rng = "AUTO" if args.range is None else f"{args.range}"
-    inst.write(f"CONF:CURR:DC {rng}")           # also sets TRIG:SOUR IMM, 1 sample
-    inst.write(f"CURR:DC:NPLC {args.nplc}")     # 0.02 0.2 1 10 100
-    inst.write("ZERO:AUTO ON")
-    err = inst.query("SYST:ERR?").strip()
-    if not err.startswith("+0"):
-        print("Instrument error:", err)
+    try:
+        inst.timeout = 10_000                       # ms; a 100 NPLC reading takes ~2 s
+        inst.clear()
+        print("IDN:", inst.query("*IDN?").strip())
+        inst.write("*RST; *CLS")
+        rng = "AUTO" if args.range is None else f"{args.range}"
+        inst.write(f"CONF:CURR:DC {rng}")           # also sets TRIG:SOUR IMM, 1 sample
+        inst.write(f"CURR:DC:NPLC {args.nplc}")     # 0.02 0.2 1 10 100
+        inst.write("ZERO:AUTO ON")
+        err = inst.query("SYST:ERR?").strip()
+        if not err.startswith("+0"):
+            print("Instrument error:", err)
+    except Exception:
+        close_dmm(inst, local=False)                # release the adapter before retrying
+        raise
     return inst
 
 
-def close_dmm(inst):
+def close_dmm(inst, local=True):
+    """Return the meter to front-panel control (if reachable), then always
+    release the adapter so a reconnect can claim it again."""
+    pyvisa_inst = not hasattr(inst, "bus")
+    if local:
+        try:
+            if pyvisa_inst:
+                import pyvisa.constants as c
+                inst.control_ren(c.RenLineOperation.address_gtl)
+            else:
+                inst.local()
+        except Exception:
+            pass
     try:
-        if hasattr(inst, "bus"):                            # pygpib82357
-            inst.local(); inst.bus.close()
-        else:
-            import pyvisa.constants as c
-            inst.control_ren(c.RenLineOperation.address_gtl)   # back to front-panel control
-            inst.close()
+        inst.close() if pyvisa_inst else inst.bus.close()
     except Exception:
         pass
 
@@ -98,6 +114,8 @@ def main():
     p.add_argument("--interval", type=float, default=0.0, help="extra delay between readings, s")
     p.add_argument("--window", type=float, default=0, help="plot last N s (0 = all)")
     p.add_argument("-o", "--out", default=f"current_{dt.datetime.now():%Y%m%d_%H%M%S}.csv")
+    p.add_argument("--signed", action="store_true",
+                   help="start with signed current on the plot (default |I|; toggle with the checkbox)")
     p.add_argument("--list", action="store_true")
     p.add_argument("--sim", action="store_true")
     args = p.parse_args()
@@ -111,10 +129,24 @@ def main():
     ts, ys = [], []
 
     fig, ax = plt.subplots(figsize=(10, 5))
+    fig.subplots_adjust(top=0.86)
     line, = ax.plot([], [], lw=1)
-    ax.set_xlabel("Elapsed (s)"); ax.set_ylabel("Current (A)"); ax.grid(True, alpha=0.3)
+    ax.set_xlabel("Elapsed (s)"); ax.grid(True, alpha=0.3)
     stats = ax.text(0.01, 0.98, "", transform=ax.transAxes, va="top", family="monospace")
     fig.canvas.manager.set_window_title(f"34401A → {args.out}")
+
+    # |I| toggle: a reversed meter connection only flips the sign. Plot and
+    # stats only; the CSV always keeps the signed reading.
+    view = {"mag": not args.signed}
+    box = CheckButtons(fig.add_axes([0.80, 0.89, 0.18, 0.09]), ["Magnitude |I|"], [view["mag"]])
+
+    def set_mag(_label):
+        view["mag"] = box.get_status()[0]
+        ax.set_ylabel("|Current| (A)" if view["mag"] else "Current (A)")
+        update(None)
+        fig.canvas.draw_idle()
+    box.on_clicked(set_mag)
+    ax.set_ylabel("|Current| (A)" if view["mag"] else "Current (A)")
 
     def update(_):
         n = 0
@@ -131,10 +163,12 @@ def main():
             xv, yv = ts[i0:], ys[i0:]
         else:
             xv, yv = ts, ys
+        if view["mag"]:
+            yv = [abs(y) for y in yv]
         line.set_data(xv, yv)
         ax.relim(); ax.autoscale_view()
         rate = len(ts) / ts[-1] if ts[-1] > 0 else 0
-        stats.set_text(f"now {ys[-1]*1e3:9.3f} mA   mean {sum(yv)/len(yv)*1e3:9.3f} mA   "
+        stats.set_text(f"now {yv[-1]*1e3:9.3f} mA   mean {sum(yv)/len(yv)*1e3:9.3f} mA   "
                        f"max {max(yv)*1e3:9.3f} mA   n={len(ts)}  {rate:.1f} S/s")
         return line, stats
 
