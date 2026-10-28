@@ -138,30 +138,55 @@ class Agilent82357A:
         self.timeout = timeout
         self.verbose = verbose
         self.eos = None          # read terminator byte, or None = EOI only
-        be = _backend()
-        dev = _find(READY, be)
+        self._be = _backend()
+        self._attach()
+        try:
+            self._open()
+        except (usb.core.USBError, GPIBError) as e:
+            # Firmware hung, typically because a previous process was killed mid-transfer.
+            # Endpoint 0 may not answer either, so abort can't reach it; a USB port reset can.
+            if verbose:
+                print(f"82357: adapter not responding ({e}); resetting its USB port")
+            try:
+                usb.util.release_interface(self.dev, 0)
+                self.dev.reset()
+            except usb.core.USBError:
+                pass
+            usb.util.dispose_resources(self.dev)
+            time.sleep(1.0)
+            self._attach()
+            try:
+                self._open()
+            except (usb.core.USBError, GPIBError) as e2:
+                raise GPIBError("Adapter not responding even after a USB reset; unplug and replug it") from e2
+
+    def _attach(self):
+        """Find the adapter, uploading firmware first if it is in its pre-init state."""
+        dev = _find(READY, self._be)
         for attempt in range(3):          # 82357B may need two uploads
             if dev is not None:
                 break
-            pre = _find(PREINIT, be)
+            pre = _find(PREINIT, self._be)
             if pre is None:
                 raise GPIBError("No Agilent 82357A/B found on USB (vendor 0x0957)")
-            load_firmware(pre, verbose)
+            load_firmware(pre, self.verbose)
             time.sleep(1.0)                    # let the old device drop off the bus
             t0 = time.time()
             while dev is None and time.time() - t0 < 8:
                 time.sleep(0.25)
-                dev = _find(READY, be)
+                dev = _find(READY, self._be)
         if dev is None:
             raise GPIBError("Firmware loaded but adapter did not come back as 0957:0107/0718")
         time.sleep(0.3)
         self.dev = dev
         self.ep_out, self.ep_int = READY[dev.idProduct]
+
+    def _open(self):
         try:
-            dev.set_configuration()
+            self.dev.set_configuration()
         except usb.core.USBError:
             pass
-        usb.util.claim_interface(dev, 0)
+        usb.util.claim_interface(self.dev, 0)
         self._recover()
         self._init()
         self.request_system_control()
@@ -185,19 +210,34 @@ class Agilent82357A:
     def _bulk_in(self, size, timeout_ms=1000):
         return bytes(self.dev.read(BULK_IN, size, timeout=timeout_ms))
 
+    def _reply(self, cmd, timeout_ms):
+        """Next register-command reply for `cmd`. Skips empty packets and stale
+        replies left over from an earlier command (e.g. one that timed out)."""
+        deadline = time.time() + timeout_ms / 1000
+        while True:
+            left = int((deadline - time.time()) * 1000)
+            if left <= 0:
+                raise GPIBError(f"no reply from adapter to command 0x{cmd:02x}")
+            try:
+                r = self._bulk_in(0x20, left)
+            except usb.core.USBTimeoutError:
+                continue
+            if len(r) >= 2 and r[0] == (~cmd & 0xFF):
+                return r
+
     def write_regs(self, pairs):
         out = bytearray([CMD_WR_REGS, len(pairs)])
         for a, v in pairs:
             out += bytes([a, v & 0xFF])
         self._bulk_out(out)
-        r = self._bulk_in(0x20)
-        if r[0] != (~CMD_WR_REGS & 0xFF) or r[1]:
+        r = self._reply(CMD_WR_REGS, 1000)
+        if r[1]:
             raise GPIBError(f"WR_REGS failed: {r.hex()}")
 
     def read_regs(self, addrs):
         self._bulk_out(bytes([CMD_RD_REGS, len(addrs)]) + bytes(addrs))
-        r = self._bulk_in(0x20, 10000)
-        if r[0] != (~CMD_RD_REGS & 0xFF) or r[1]:
+        r = self._reply(CMD_RD_REGS, 10000)
+        if r[1] or len(r) < 2 + len(addrs):
             raise GPIBError(f"RD_REGS failed: {r.hex()}")
         return list(r[2:2 + len(addrs)])
 

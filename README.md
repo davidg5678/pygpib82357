@@ -92,9 +92,10 @@ It can also run on PyVISA (`--backend ""` or `--backend @py`) with other adapter
   that address. Try `--scan`.
 - **Read timed out**: the instrument had nothing to say. Send a query first,
   or check the instrument's error queue (`SYST:ERR?`).
-- A crashed session can leave the adapter's firmware mid-transfer. The next
-  `Agilent82357A()` aborts and flushes it automatically. If not, unplug and
-  replug the adapter.
+- A crashed or killed session can leave the adapter's firmware mid-transfer,
+  or hung. The next `Agilent82357A()` aborts, flushes and skips stale replies.
+  If the adapter doesn't answer at all, it resets the adapter's USB port and
+  tries again. Only if that also fails do you need to unplug and replug.
 
 ## How it works
 
