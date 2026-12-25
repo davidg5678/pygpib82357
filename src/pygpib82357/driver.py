@@ -8,9 +8,8 @@
 # (linux-gpib), Copyright (C) 2002, 2004 Frank Mori Hess, GPL-2.0.
 """Userspace driver for the Agilent 82357A (and 82357B) USB-GPIB adapter.
 
-Agilent/Keysight never shipped a macOS driver for these adapters. This module
-does in Python, via pyusb + libusb, what Linux does with fxload + the
-linux-gpib kernel driver:
+This module does in Python, via pyusb + libusb, what Linux does with fxload +
+the linux-gpib kernel driver, so the adapter works on macOS without VISA:
 
   1. Upload firmware into the adapter's EZ-USB chip (needed after every
      plug-in; the 82357A enumerates as 0957:0007 before, 0957:0107 after).
@@ -23,7 +22,7 @@ linux-gpib kernel driver:
 
 Firmware files (firmware/) come from github.com/fmhess/linux_gpib_firmware.
 """
-import os, time
+import errno, functools, os, sys, time
 
 import usb.core, usb.util
 import usb.backend.libusb1
@@ -73,6 +72,28 @@ class GPIBError(IOError):
     pass
 
 
+def _usb_errors(method):
+    """Raise USB failures (adapter unplugged, stalled, ...) as GPIBError."""
+    @functools.wraps(method)
+    def wrapper(*args, **kw):
+        try:
+            return method(*args, **kw)
+        except usb.core.USBError as e:
+            raise GPIBError(f"USB error talking to the adapter (unplugged?): {e}") from e
+    return wrapper
+
+
+def _not_ours(e):
+    """Message if a USB error means we may not use the adapter, rather than that
+    it is hung; else None. Resetting it then would disrupt whoever owns it."""
+    code = getattr(e, "errno", None)
+    if code == errno.EACCES and not sys.platform.startswith("darwin"):
+        return "No permission to open the adapter (on Linux, add a udev rule for USB vendor 0957)"
+    if code in (errno.EACCES, errno.EBUSY):     # macOS reports a claimed interface as EACCES
+        return "Adapter is in use by another program or another Agilent82357A() that was not closed"
+    return None
+
+
 def _backend():
     """libusb backend; Homebrew's libusb is not on the default macOS search path.
     Override with PYGPIB82357_LIBUSB=/path/to/libusb-1.0.dylib."""
@@ -84,9 +105,13 @@ def _backend():
 
 
 def _find(pids, backend):
-    for d in usb.core.find(find_all=True, idVendor=VID, backend=backend):
-        if d.idProduct in pids:
-            return d
+    try:
+        for d in usb.core.find(find_all=True, idVendor=VID, backend=backend):
+            if d.idProduct in pids:
+                return d
+    except usb.core.NoBackendError as e:
+        raise GPIBError("libusb not found; install it (macOS: brew install libusb) "
+                        "or set PYGPIB82357_LIBUSB") from e
     return None
 
 
@@ -144,10 +169,8 @@ class Agilent82357A:
             self._open()
         except (usb.core.USBError, GPIBError) as e:
             self._release()
-            if isinstance(e, usb.core.USBError) and e.errno == 13:
-                # macOS gives one handle exclusive access; resetting would yank it from its owner
-                raise GPIBError("Adapter is in use by another program or another "
-                                "Agilent82357A() that was not closed") from e
+            if _not_ours(e):
+                raise GPIBError(_not_ours(e)) from e
             # Firmware hung, typically because a previous process was killed mid-transfer.
             # Endpoint 0 may not answer either, so abort can't reach it; a USB port reset can.
             if verbose:
@@ -181,7 +204,10 @@ class Agilent82357A:
             pre = _find(PREINIT, self._be)
             if pre is None:
                 raise GPIBError("No Agilent 82357A/B found on USB (vendor 0x0957)")
-            load_firmware(pre, self.verbose)
+            try:
+                load_firmware(pre, self.verbose)
+            except usb.core.USBError as e:
+                raise GPIBError(_not_ours(e) or f"Firmware upload failed: {e}") from e
             time.sleep(1.0)                    # let the old device drop off the bus
             t0 = time.time()
             while dev is None and time.time() - t0 < 8:
@@ -237,6 +263,7 @@ class Agilent82357A:
             if len(r) >= 2 and r[0] == (~cmd & 0xFF):
                 return r
 
+    @_usb_errors
     def write_regs(self, pairs):
         out = bytearray([CMD_WR_REGS, len(pairs)])
         for a, v in pairs:
@@ -246,6 +273,7 @@ class Agilent82357A:
         if r[1]:
             raise GPIBError(f"WR_REGS failed: {r.hex()}")
 
+    @_usb_errors
     def read_regs(self, addrs):
         self._bulk_out(bytes([CMD_RD_REGS, len(addrs)]) + bytes(addrs))
         r = self._reply(CMD_RD_REGS, 10000)
@@ -356,12 +384,14 @@ class Agilent82357A:
         self.take_control()
         return bytes(buf), end
 
+    @_usb_errors
     def command(self, cmd_bytes):
         """Send bus commands with ATN asserted."""
         self.take_control()
         return self._raw_write(cmd_bytes, atn=True, eoi=False)
 
     # ---- device level ----------------------------------------------------
+    @_usb_errors
     def write(self, pad, data, eoi=True):
         if isinstance(data, str):
             data = data.encode("ascii")
@@ -369,6 +399,7 @@ class Agilent82357A:
         self.go_to_standby()
         return self._raw_write(data, eoi=eoi)
 
+    @_usb_errors
     def read(self, pad, max_bytes=65536, chunk=4096):
         self.command([UNL, UNT, TAD(pad), LAD(self.pad)])
         self.go_to_standby()

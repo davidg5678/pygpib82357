@@ -2,8 +2,8 @@
 
 A pure-Python, userspace driver for the **Agilent/Keysight 82357A** (and
 82357B) USB-GPIB adapter. It runs on **macOS** (including Apple Silicon), where
-neither Keysight IO Libraries nor NI-VISA supports this adapter. No VISA, no
-kernel extension: just `pyusb` + `libusb`.
+I found no vendor driver for it. No VISA, no kernel extension: just `pyusb` +
+`libusb`.
 
 ```python
 from pygpib82357 import Agilent82357A
@@ -19,11 +19,16 @@ with Agilent82357A() as bus:
 
 | | |
 |---|---|
-| Tested | 82357A (`0957:0007` → `0957:0107`), macOS 26 on an M1 MacBook Pro, Python 3.14, HP 34401A |
-| Untested | 82357B (code path is there: FX2 firmware, endpoints and product IDs from linux-gpib), Linux, Windows |
+| Tested | One 82357A, possibly a clone (`0957:0007` → `0957:0107`), macOS 26 on an M1 MacBook Pro, Python 3.14, HP 34401A |
+| Untested | 82357B (code path is there: FX2 firmware, endpoints and product IDs from linux-gpib), Linux, Windows; on the 82357A, `--scan` and the automatic USB reset |
 | Speed | 34401A `READ?` loop: ~18 readings/s at NPLC 1, ~34/s at NPLC 0.2 |
 
 Reports for other adapters, clones and instruments are welcome.
+
+Other projects that list 82357A/B support on macOS:
+[macosx_gpib_lib](https://sourceforge.net/projects/macosx-gpib-lib/)
+(Objective-C library) and
+[ugpibd](https://www.eevblog.com/forum/projects/ugpibd-a-simple-way-to-use-gpib-devices-from-linux-and-macos/).
 
 ## Install
 
@@ -80,8 +85,12 @@ It can also run on PyVISA (`--backend ""` or `--backend @py`) with other adapter
 
 ## Troubleshooting
 
-- **`No Agilent 82357A/B found`**: check `system_profiler SPUSBDataType | grep -A5 0x0957`.
-- **`No backend available`**: install libusb (`brew install libusb`), or set
+- **`No Agilent 82357A/B found`**: check that the adapter is on
+  USB: `system_profiler SPUSBHostDataType | grep 0x0957` (`SPUSBDataType` on
+  older macOS).
+- **`Adapter is in use`**: another program, or an `Agilent82357A()` that was
+  never closed, holds the adapter. Close it first.
+- **`libusb not found`**: install libusb (`brew install libusb`), or set
   `PYGPIB82357_LIBUSB=/path/to/libusb-1.0.dylib`.
 - **`No device on the bus`**: no instrument handshook a bus command, so this
   is not an address problem. Check power and cable, and that the

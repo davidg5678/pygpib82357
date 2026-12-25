@@ -116,9 +116,12 @@ def main():
     p.add_argument("-o", "--out", default=f"current_{dt.datetime.now():%Y%m%d_%H%M%S}.csv")
     p.add_argument("--signed", action="store_true",
                    help="start with signed current on the plot (default |I|; toggle with the checkbox)")
-    p.add_argument("--list", action="store_true")
+    p.add_argument("--list", action="store_true", help='list PyVISA resources and exit (with --backend "" or @py)')
     p.add_argument("--sim", action="store_true")
     args = p.parse_args()
+    if args.list and args.backend == "82357":
+        p.error('--list needs PyVISA: add --backend "" or --backend @py '
+                "(for the 82357, use: python -m pygpib82357 --scan)")
 
     conn = {"inst": None if args.sim else open_dmm(args)}
     q, stop = queue.Queue(), threading.Event()
